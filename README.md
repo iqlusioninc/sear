@@ -1,4 +1,4 @@
-# <img src="https://raw.githubusercontent.com/iqlusioninc/sear/main/img/sear-logo.svg" width="450" height="150" alt="sear">
+![sear](https://raw.githubusercontent.com/iqlusioninc/sear/main/img/sear-logo.svg)
 
 [![Crate][crate-img]][crate-link]
 [![Docs][docs-img]][docs-link]
