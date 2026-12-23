@@ -137,3 +137,45 @@ fn require_an_archive_cipher_in_the_key_uri() {
     let uri = HkdfSha256Key::try_from(&IKM[..]).unwrap().to_uri_string();
     assert!(Key::parse_uri(&uri).is_err());
 }
+
+#[test]
+fn archive_names_are_relative_and_unambiguous() {
+    use std::path::Path;
+
+    for name in [
+        "",
+        "/",
+        "/absolute",
+        ".",
+        "..",
+        "./file",
+        "dir/..",
+        "../file",
+        "dir/../file",
+        "dir/./file",
+        "dir//file",
+        "dir/",
+        "C:/file",
+        r"dir\file",
+        r"\\host\share",
+        "a\0b",
+    ] {
+        assert!(Entry::validate_path(Path::new(name)).is_err(), "{name:?}");
+    }
+    for name in ["file", "sub/.config", "one/two/three", "a..b"] {
+        assert_eq!(Entry::validate_path(Path::new(name)).unwrap(), name);
+    }
+}
+
+#[test]
+fn invalid_name_is_rejected_before_consuming_input() {
+    let key = root(Algorithm::ChaCha20Poly1305);
+    let mut archive = Vec::new();
+    let mut builder = Builder::new(&mut archive, &key, ChunkSize::Kib1).unwrap();
+    let mut entry = Entry::for_file("tests/fixtures/files/foo.txt").unwrap();
+    entry.path = "../invalid".into();
+    let mut input = io::Cursor::new(b"data");
+    let err = builder.append(entry, &mut input).unwrap_err();
+    assert_eq!(*err.kind(), sear::error::ErrorKind::Path);
+    assert_eq!(input.position(), 0);
+}

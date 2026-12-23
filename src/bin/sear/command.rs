@@ -1,13 +1,18 @@
 //! Argument parsing and archive creation.
 
+use crate::input::Inputs;
+use cap_std::{
+    ambient_authority,
+    fs::{Dir, Metadata},
+};
 use clap::Parser;
-use sear::{Builder, Entry, KeyRing, entry::Kind};
+use sear::{Builder, KeyRing};
 use std::{
-    env,
+    collections::HashSet,
     error::Error,
-    fs::File,
+    fs::{self, File},
     io,
-    path::{self, PathBuf},
+    path::{self, Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
@@ -26,7 +31,7 @@ pub struct SearCmd {
     #[arg(short = 'K', long, value_name = "KEY")]
     encryption_key: PathBuf,
 
-    /// Change directory before looking up input files
+    /// Read relative input names beneath this directory
     #[arg(short = 'C', long, value_name = "DIR")]
     chdir: Option<PathBuf>,
 
@@ -40,50 +45,53 @@ pub struct SearCmd {
 
 impl SearCmd {
     pub fn run(self) -> Result<(), Box<dyn Error>> {
-        // Resolve -K and -f in the caller's directory. Only the input paths
-        // are relative to -C, and the index records the names as supplied.
+        // The key and destination are caller-selected paths outside the input namespace.
         let mut keyring = KeyRing::new();
-        keyring.load_symmetric_key(&self.encryption_key)?;
+        let key_file = File::open(&self.encryption_key)?;
+        keyring.read_symmetric_key(&key_file)?;
         let key = keyring
             .symmetric_key()
             .ok_or("expected one encryption key")?;
         let archive = path::absolute(self.archive)?;
         let parent = archive.parent().ok_or("expected an archive filename")?;
-        let destination = if archive.try_exists()? {
-            let resolved = archive.canonicalize()?;
-            if resolved == self.encryption_key.canonicalize()? {
-                return Err("archive and encryption key must be different files".into());
+        let root = Dir::open_ambient_dir(
+            self.chdir.as_deref().unwrap_or_else(|| Path::new(".")),
+            ambient_authority(),
+        )?;
+        let mut inputs = Inputs::new(root, &Metadata::from_file(&key_file)?);
+        match fs::symlink_metadata(&archive) {
+            Ok(meta) if meta.is_file() => {
+                #[cfg(unix)]
+                let metadata = Metadata::from_just_metadata(meta);
+                #[cfg(not(unix))]
+                let metadata = Metadata::from_file(&File::open(&archive)?)?;
+                inputs.exclude(&metadata)?;
             }
-            Some(resolved)
-        } else {
-            None
-        };
-
-        // Write beside the destination so a failed read or encryption leaves
-        // the previous archive intact. Replace it only after writing the footer.
-        let mut output = NamedTempFile::new_in(parent)?;
-        if let Some(dir) = self.chdir {
-            env::set_current_dir(dir)?;
+            Ok(_) => return Err("expected a regular archive destination".into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
         }
 
+        // The caller chooses the output independently of the input root.
+        // Publish the new archive only once every input has been processed.
+        let mut output = NamedTempFile::new_in(parent)?;
+        inputs.exclude(&Metadata::from_file(output.as_file())?)?;
         let mut builder = Builder::new(output.as_file_mut(), key, Default::default())?;
-        for path in self.files {
-            let entry =
-                Entry::for_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            if let Some(destination) = &destination
-                && (path::absolute(&path)? == archive
-                    || (matches!(entry.kind, Kind::File) && path.canonicalize()? == *destination))
-            {
-                return Err("archive cannot also be an input file".into());
+        let mut names = HashSet::new();
+        for path in &self.files {
+            if !names.insert(path) {
+                return Err("duplicate archive member".into());
             }
-
+            let (entry, file) = inputs
+                .open(path)
+                .map_err(|error| format!("{}: {error}", path.display()))?;
             if self.verbose {
                 eprintln!("Adding {} ({})", path.display(), entry.length_formatted());
             }
-            if matches!(entry.kind, Kind::Link { .. }) {
-                builder.append(entry, io::empty())?;
+            if let Some(file) = file {
+                builder.append(entry, file)?;
             } else {
-                builder.append(entry, File::open(path)?)?;
+                builder.append(entry, io::empty())?;
             }
         }
 

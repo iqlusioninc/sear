@@ -22,7 +22,7 @@ use std::{
 /// Entry within a .sear archive file
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
-    /// Path to the file (absolute or relative, with '.' and '..' disallowed)
+    /// Relative name in the archive. See [`Entry::validate_path`].
     pub path: PathBuf,
 
     /// Length of the file in bytes
@@ -42,7 +42,27 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Create an [`Entry`] for a file on the local filesystem
+    /// Check an archive name before interpreting any of its components.
+    ///
+    /// Names use UTF-8 and forward slashes. Check the original spelling since
+    /// [`Path::components`] normalizes repeated separators and interior dots.
+    /// This only checks syntax. Filesystem access must also constrain symlinks.
+    pub fn validate_path(path: &Path) -> Result<&str, Error> {
+        let name = path.to_str().ok_or(ErrorKind::Path)?;
+        if name.contains(['\\', ':', '\0'])
+            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(
+                ErrorKind::Path.context("expected a relative archive name with normal components")
+            );
+        }
+        Ok(name)
+    }
+
+    /// Read metadata for a caller-trusted local path using ambient authority.
+    ///
+    /// For an absolute source path, set [`Entry::path`] to the relative name
+    /// to store before calling [`crate::Builder::append`].
     pub fn for_file(path: impl AsRef<Path>) -> Result<Self, Error> {
         let path = path.as_ref().to_owned();
 

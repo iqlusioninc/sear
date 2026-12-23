@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod command;
+mod input;
 
 use clap::Parser;
 use command::SearCmd;

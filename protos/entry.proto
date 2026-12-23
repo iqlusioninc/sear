@@ -7,7 +7,7 @@ import "timestamp.proto";
 
 // Entry within a .sear archive file
 message Entry {
-    // Path to the file (absolute or relative, with '.' and '..' disallowed)
+    // Relative UTF-8 name with '/' separators and no empty, '.' or '..' components.
     string path = 1;
 
     // Length of the file in bytes

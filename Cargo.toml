@@ -21,6 +21,8 @@ required-features = ["cli"]
 [dependencies]
 aead = { version = "0.6", default-features = false, features = ["alloc"] }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
+cap-fs-ext = { version = "4.0.3", optional = true }
+cap-std = { version = "4.0.3", optional = true }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
 clap = { version = "4.5", features = ["derive"], optional = true }
 cryptouri = "0.5"
@@ -41,4 +43,4 @@ protox = "0.10"
 
 [features]
 default = ["cli"]
-cli = ["dep:clap", "dep:tempfile"]
+cli = ["dep:cap-fs-ext", "dep:cap-std", "dep:clap", "dep:tempfile"]

@@ -28,9 +28,27 @@ cargo run --locked -- -K tests/fixtures/keys/encryption.key \
     -C tests/fixtures/files -cvf sample.sear bar.txt baz.txt foo.txt
 ```
 
-The CLI resolves the key (`-K`) and output (`-f`) before changing the input
-directory (`-C`). With `-v`, it prints each entry's name and size to stderr.
-It replaces the destination only after writing the complete archive.
+The CLI opens `-C` (default `.`) as a directory handle. The key (`-K`) and
+output (`-f`) are separate paths chosen by the caller. With `-v`, sear
+prints each entry's name and size to stderr. It replaces a regular output
+file only after writing the complete archive.
+
+### Input paths
+
+Use unique relative names such as `etc/hosts`. To archive `/etc/hosts`,
+pass `-C / etc/hosts`. Each name uses UTF-8 and forward slashes. Empty
+components, `.`, `..`, backslashes, colons, and NUL are rejected.
+
+The CLI uses [cap-std](https://docs.rs/cap-std/) to open each directory
+component without following symlinks. A final symlink stores its literal
+target as metadata. For regular files, sear inspects and reads the same
+open handle. It excludes the key and output by file identity, including
+hard links to either one.
+
+Choose a trusted input directory. Other hard links and mounted filesystems
+inside it are part of the readable tree. Directory handles do not freeze
+file contents. Treat stored names, link targets, modes, and ownership as
+data. Do not use an archive name as an ambient filesystem path.
 
 Run `cargo test --locked --all-features` to exercise the CLI and library.
 Use `cargo test --locked --no-default-features` for just the library.
