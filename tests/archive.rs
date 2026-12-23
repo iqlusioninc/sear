@@ -11,7 +11,7 @@ use cryptouri::{
 use hkdf::Hkdf;
 use prost::Message;
 use sear::{
-    Builder, Entry,
+    Archive, Builder, Entry,
     crypto::{
         kdf::Key,
         stream::{Writer, writer::ChunkSize},
@@ -19,7 +19,7 @@ use sear::{
     protos::{Footer, Header, Metadata},
 };
 use sha2::Sha256;
-use std::io;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 const IKM: [u8; 32] = [42; 32];
 const CHUNK: usize = 1024;
@@ -178,4 +178,157 @@ fn invalid_name_is_rejected_before_consuming_input() {
     let err = builder.append(entry, &mut input).unwrap_err();
     assert_eq!(*err.kind(), sear::error::ErrorKind::Path);
     assert_eq!(input.position(), 0);
+}
+
+fn archive_bytes(algorithm: Algorithm, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut data = Vec::new();
+    let mut builder = Builder::new(&mut data, &root(algorithm), ChunkSize::Kib1).unwrap();
+    let template = Entry::for_file("tests/fixtures/files/foo.txt").unwrap();
+    for &(name, bytes) in files {
+        let mut entry = template.clone();
+        entry.path = name.into();
+        entry.length = bytes.len() as u64;
+        builder.append(entry, bytes).unwrap();
+    }
+    builder.finish().unwrap();
+    data
+}
+
+/// Count bytes delivered by the input independently of seek position.
+struct Meter<'a> {
+    cursor: Cursor<&'a [u8]>,
+    bytes: usize,
+}
+
+impl Read for Meter<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.cursor.read(buf)?;
+        self.bytes += n;
+        Ok(n)
+    }
+}
+
+impl Seek for Meter<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(pos)
+    }
+}
+
+#[test]
+fn selected_file_fetches_only_its_two_chunks_and_the_index() {
+    for algorithm in [Algorithm::Aes256Gcm, Algorithm::ChaCha20Poly1305] {
+        // Span exactly 15 full data chunks. The four-byte file straddles
+        // the boundary between chunks 5 and 6. Metadata starts at chunk 15.
+        let bytes = archive_bytes(
+            algorithm,
+            &[
+                ("before", &vec![1; 6 * CHUNK - 2]),
+                ("wanted", b"data"),
+                ("after", &vec![2; 9 * CHUNK - 2]),
+            ],
+        );
+        let input = Meter {
+            cursor: Cursor::new(&bytes),
+            bytes: 0,
+        };
+        let mut archive = Archive::new(input, &root(algorithm)).unwrap();
+        assert_eq!(archive.entries().len(), 3);
+        let mut file = Vec::new();
+        assert_eq!(archive.copy_file("wanted", &mut file).unwrap(), 4);
+        assert_eq!(file, b"data");
+        assert_eq!(archive.into_inner().bytes, bytes.len() - 13 * (CHUNK + TAG));
+    }
+}
+
+#[test]
+fn repeated_reads_empty_entries_and_multichunk_index() {
+    let algorithm = Algorithm::ChaCha20Poly1305;
+    let key = root(algorithm);
+    let writer = Builder::new(Vec::new(), &key, ChunkSize::Kib1).unwrap();
+    assert!(writer.finish_with_metadata_limit(0).is_err());
+
+    let empty = archive_bytes(algorithm, &[]);
+    assert!(
+        Archive::new(Cursor::new(empty), &key)
+            .unwrap()
+            .entries()
+            .is_empty()
+    );
+
+    let long_name = "a".repeat(CHUNK * 2);
+    let data = vec![0x55; CHUNK * 3 + 1];
+    let bytes = archive_bytes(
+        algorithm,
+        &[
+            ("first", &data),
+            (&long_name, b"abc"),
+            ("empty", b""),
+            ("duplicate", b"1"),
+            ("duplicate", b"2"),
+        ],
+    );
+    assert!(Archive::with_metadata_limit(Cursor::new(&bytes), &key, CHUNK).is_err());
+    let mut archive = Archive::new(Cursor::new(bytes), &key).unwrap();
+    let mut output = Vec::new();
+    assert!(archive.copy_file("unknown", &mut output).is_err());
+    assert!(archive.copy_file("duplicate", &mut output).is_err());
+    assert_eq!(archive.copy_file("empty", &mut output).unwrap(), 0);
+    assert!(output.is_empty());
+    archive.copy_file(&long_name, &mut output).unwrap();
+    assert_eq!(output, b"abc");
+    output.clear();
+    archive.copy_file("first", &mut output).unwrap();
+    assert_eq!(output, data);
+}
+
+#[test]
+fn reject_bad_framing_and_authenticate_before_output() {
+    let algorithm = Algorithm::Aes256Gcm;
+    let key = root(algorithm);
+    let bytes = archive_bytes(algorithm, &[("file", &vec![7; CHUNK * 2])]);
+    let start = 8 + usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+    let end = bytes.len() - 2;
+    let footer = end - usize::from(u16::from_le_bytes([bytes[end], bytes[end + 1]]));
+    for n in [0, 6, 7, start, footer, end, end + 1] {
+        assert!(Archive::new(Cursor::new(&bytes[..n]), &key).is_err());
+    }
+    for i in [0, 7, footer - 1, end + 1] {
+        let mut bad = bytes.clone();
+        bad[i] ^= 0x80;
+        assert!(Archive::new(Cursor::new(bad), &key).is_err());
+    }
+
+    // The index occupies its own chunk. Corruption of a file chunk is
+    // detected when that file is requested, before any of its bytes escape.
+    let mut bad = bytes;
+    bad[start] ^= 1;
+    let mut archive = Archive::new(Cursor::new(bad), &key).unwrap();
+    let mut out = Vec::new();
+    let error = archive.copy_file("file", &mut out).unwrap_err();
+    assert_eq!(*error.kind(), sear::error::ErrorKind::Crypto);
+    assert!(out.is_empty());
+}
+
+#[test]
+fn index_and_file_share_a_full_final_chunk() {
+    let algorithm = Algorithm::Aes256Gcm;
+    // Choose two lengths with the same protobuf varint width. Subtracting
+    // the measured metadata length then puts the archive exactly on a
+    // chunk boundary without changing the encoded size of the index.
+    let sample = archive_bytes(algorithm, &[("file", &[0; 2 * CHUNK])]);
+    let end = sample.len() - 2;
+    let footer = end - usize::from(u16::from_le_bytes([sample[end], sample[end + 1]]));
+    let metadata_len = Footer::decode(&sample[footer..end])
+        .unwrap()
+        .metadata_length as usize;
+    let expected = vec![42; 2 * CHUNK - metadata_len];
+    let bytes = archive_bytes(algorithm, &[("file", &expected)]);
+    let start = 8 + usize::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+    let end = bytes.len() - 2;
+    let footer = end - usize::from(u16::from_le_bytes([bytes[end], bytes[end + 1]]));
+    assert_eq!(footer - start, 2 * (CHUNK + TAG));
+    let mut archive = Archive::new(Cursor::new(bytes), &root(algorithm)).unwrap();
+    let mut file = Vec::new();
+    archive.copy_file("file", &mut file).unwrap();
+    assert_eq!(file, expected);
 }
