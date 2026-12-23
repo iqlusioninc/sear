@@ -7,37 +7,51 @@
 [![Safety Dance][safety-image]][safety-link]
 [![Build Status][build-image]][build-link]
 
-`sear` is an experimental Rust library and command-line tool for writing
-encrypted archives. It streams file contents into encrypted chunks and
-keeps a file index in the encrypted tail of the archive.
+`sear` is a Rust library and command-line tool for encrypted archives.
+It streams file contents into encrypted chunks and stores an encrypted
+index at the end. You can list the archive or read a single file without
+processing the other files in full.
 
-**The current implementation only creates archives.** Extraction, signatures,
-and HTTP range reads are still design goals. The `sear:0` format is unstable.
-Keep the originals.
+**Experimental.** Keep the originals. The `sear:0` format is unstable.
+Archive signatures and an HTTP client are still design goals.
 
 ## Try it
 
-Build from this checkout with [Rust 1.88 or newer][Install Rust]. The build
-compiles the [Protocol Buffers] schemas in Rust and needs no external `protoc`.
+Install from a checkout with `cargo install --locked --path .` using
+[Rust 1.88 or newer][Install Rust]. The build compiles the [Protocol Buffers]
+schemas in Rust and needs no external `protoc`.
 
-The following command archives three test files with a **public test key**.
-Use that key only for the example.
+In a fresh directory, generate a private key, archive two files, and
+recover one by its stored name.
 
 ```sh
-cargo run --locked -- -K tests/fixtures/keys/encryption.key \
-    -C tests/fixtures/files -cvf sample.sear bar.txt baz.txt foo.txt
+printf 'first\n' > first.txt
+printf 'second\n' > second.txt
+sear -g -K archive.key
+sear -K archive.key -cf sample.sear first.txt second.txt
+sear -K archive.key -tf sample.sear
+sear -K archive.key -xOf sample.sear second.txt > recovered.txt
+cmp second.txt recovered.txt
 ```
 
-The CLI opens `-C` (default `.`) as a directory handle. The key (`-K`) and
-output (`-f`) are separate paths chosen by the caller. With `-v`, sear
-prints each entry's name and size to stderr. It replaces a regular output
+Creation opens `-C` (default `.`) as a directory handle. The key (`-K`) and
+archive (`-f`) are separate paths chosen by the caller. With `-v`, sear
+prints each input's name and size to stderr. It replaces a regular output
 file only after writing the complete archive.
 
-### Input paths
+Listing reads the index and escapes control characters in names. Use `-tv`
+to include sizes in bytes. Extraction requires `-xO` and one exact, unique
+regular file name. It writes binary data to stdout and never follows stored
+links or creates paths from the archive. Check the exit status before using
+the output. A later read failure can leave a partial file.
+
+### Archive paths
 
 Use unique relative names such as `etc/hosts`. To archive `/etc/hosts`,
 pass `-C / etc/hosts`. Each name uses UTF-8 and forward slashes. Empty
-components, `.`, `..`, backslashes, colons, and NUL are rejected.
+components, `.`, `..`, backslashes, colons, and NUL are rejected on both
+creation and reading. These rules apply to member names. A stored symlink
+target is opaque metadata.
 
 The CLI uses [cap-std](https://docs.rs/cap-std/) to open each directory
 component without following symlinks. A final symlink stores its literal
@@ -57,6 +71,9 @@ Use `cargo test --locked --no-default-features` for just the library.
 
 The key file holds one [CryptoURI] containing 32 bytes of HKDF-SHA-256
 input key material. The prefix selects the cipher for the entire archive.
+Key generation uses the operating system's random source and defaults to
+ChaCha20-Poly1305. Use `sear -g -K archive.key --cipher aes256gcm` for
+AES-256-GCM. Generation refuses to overwrite an existing key.
 
 | Prefix | Cipher |
 | --- | --- |
@@ -89,10 +106,20 @@ containing its position and a final-chunk bit. The associated data is
 `sear:0`. The header and footer are outside the encrypted stream, and
 the fingerprint and signature fields are currently empty.
 
-A future reader could locate the footer from the last two bytes, fetch
-the chunks containing the index, and use the cumulative file lengths to
-find the chunks spanning a requested file. Access to the key covers all
-files in the archive.
+The Rust `Archive` reader accepts any `Read + Seek` source. It locates the
+footer from the last two bytes and authenticates the chunks containing the
+index. `copy_file` sums the lengths of preceding entries to find the first
+byte of a file. It reads and authenticates each chunk that overlaps the
+file before copying the requested bytes. Files can share a chunk.
+
+This checks only the chunks read. The plaintext header and footer are
+outside the authenticated data. Anyone with the archive key can read or
+create archives. There is no sender authentication or rollback protection.
+
+The CLI limits encoded metadata to 16 MiB on both creation and reading.
+For a different budget, use `Archive::with_metadata_limit` and
+`Builder::finish_with_metadata_limit`. This limit applies to the index and
+other metadata, independently of file sizes.
 
 ## Code of Conduct
 

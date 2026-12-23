@@ -1,4 +1,4 @@
-//! Exercise the built CLI directly, including the paths resolved before -C.
+//! Exercise the built CLI, including the input directory selected by -C.
 
 use std::{fs, path::Path, process::Command};
 use tempfile::tempdir;
@@ -12,7 +12,7 @@ fn sear(dir: &Path) -> Command {
 }
 
 #[test]
-fn require_create_and_reject_unimplemented_options() {
+fn require_one_operation_and_reject_unimplemented_options() {
     let dir = tempdir().unwrap();
     let path = dir.path();
     fs::write(path.join("key"), KEY).unwrap();
@@ -20,7 +20,9 @@ fn require_create_and_reject_unimplemented_options() {
     assert_eq!(cmd.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&cmd.stderr).contains("--create"));
 
-    for flag in ["", "-x", "-cS", "-cV", "-cP", "-cp"] {
+    for flag in [
+        "", "-x", "-xO", "-cS", "-cV", "-cP", "-cp", "-ct", "-tO", "-g",
+    ] {
         let mut cmd = sear(path);
         cmd.args(["-K", "key", "-f", "out.sear"]);
         if !flag.is_empty() {
@@ -165,6 +167,31 @@ fn names_are_relative_to_the_input_directory() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(fs::read(path.join("out")).unwrap().starts_with(b"sear:0"));
+
+    // Once the inputs are gone the archive is sufficient. The name is
+    // relative to the original root, and extraction creates no local tree.
+    fs::remove_dir_all(path.join("root")).unwrap();
+    let listing = sear(path)
+        .args(["-K", "key", "-tf", "out"])
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    assert_eq!(listing.stdout, b"sub/data\n");
+    let read = sear(path)
+        .args(["-K", "key", "-xOf", "out", "sub/data"])
+        .output()
+        .unwrap();
+    assert!(read.status.success());
+    assert_eq!(read.stdout, b"contents");
+    assert!(!path.join("sub").exists());
+
+    // -C grants access to inputs during creation only.
+    let invalid = sear(path)
+        .args(["-K", "key", "-C", ".", "-xOf", "out", "sub/data"])
+        .output()
+        .unwrap();
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
 }
 
 #[cfg(unix)]
@@ -202,4 +229,95 @@ fn no_link_ancestors_or_reserved_file_aliases() {
         KEY
     );
     assert_eq!(fs::read_to_string(path.join("key")).unwrap(), KEY);
+}
+
+#[test]
+fn generate_create_list_and_extract() {
+    for cipher in ["chacha20poly1305", "aes256gcm"] {
+        let dir = tempdir().unwrap();
+        let path = dir.path();
+        let key_path = path.join("key");
+        let generated = sear(path)
+            .args(["-gK", "key", "--cipher", cipher])
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        assert!(generated.stdout.is_empty() && generated.stderr.is_empty());
+        let key = fs::read_to_string(&key_path).unwrap();
+        assert!(key.starts_with(&format!("crypto:sec:key:hkdfsha256+{cipher}:")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // Re-running key generation must leave the original key intact.
+        let retry = sear(path).args(["-gK", "key"]).output().unwrap();
+        assert!(!retry.status.success());
+        assert!(retry.stdout.is_empty());
+        assert!(fs::read_to_string(&key_path).unwrap() == key);
+
+        let data = [0, 1, 0xff, b'\n'];
+        fs::write(path.join("empty"), []).unwrap();
+        fs::write(path.join("data"), data).unwrap();
+        let created = sear(path)
+            .args(["-K", "key", "-cf", "sample", "empty", "data"])
+            .output()
+            .unwrap();
+        assert!(created.status.success());
+        fs::remove_file(path.join("data")).unwrap();
+        let list = sear(path)
+            .args(["-K", "key", "-tvf", "sample"])
+            .output()
+            .unwrap();
+        assert!(list.status.success());
+        assert_eq!(list.stdout, b"0\tempty\n4\tdata\n");
+        let read = sear(path)
+            .args(["-K", "key", "-xOf", "sample", "data"])
+            .output()
+            .unwrap();
+        assert!(read.status.success());
+        assert_eq!(read.stdout, data);
+        assert!(read.stderr.is_empty());
+        assert!(!path.join("data").exists());
+
+        let other = sear(path).args(["-gK", "other"]).output().unwrap();
+        assert!(other.status.success());
+        let wrong_key = sear(path)
+            .args(["-K", "other", "-xOf", "sample", "data"])
+            .output()
+            .unwrap();
+        assert!(!wrong_key.status.success());
+        assert!(wrong_key.stdout.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn escape_listings_and_never_follow_stored_links() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("key"), KEY).unwrap();
+    symlink("key", path.join("link\nnext")).unwrap();
+    let created = sear(path)
+        .args(["-K", "key", "-cf", "sample", "link\nnext"])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let listing = sear(path)
+        .args(["-K", "key", "-tf", "sample"])
+        .output()
+        .unwrap();
+    assert!(listing.status.success());
+    assert_eq!(listing.stdout, b"link\\nnext\n");
+    let extract = sear(path)
+        .args(["-K", "key", "-xOf", "sample", "link\nnext"])
+        .output()
+        .unwrap();
+    assert!(!extract.status.success());
+    assert!(extract.stdout.is_empty());
 }

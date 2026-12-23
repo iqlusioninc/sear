@@ -27,6 +27,7 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["ze
 clap = { version = "4.5", features = ["derive"], optional = true }
 cryptouri = "0.5"
 file-format = { version = "0.29", features = ["reader-txt"] }
+getrandom = { version = "0.4", optional = true }
 hkdf = "0.13"
 mime = "0.3"
 prost = "0.14"
@@ -43,4 +44,4 @@ protox = "0.10"
 
 [features]
 default = ["cli"]
-cli = ["dep:cap-fs-ext", "dep:cap-std", "dep:clap", "dep:tempfile"]
+cli = ["dep:cap-fs-ext", "dep:cap-std", "dep:clap", "dep:getrandom", "dep:tempfile"]

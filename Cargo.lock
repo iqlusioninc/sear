@@ -921,6 +921,7 @@ dependencies = [
  "clap",
  "cryptouri",
  "file-format",
+ "getrandom",
  "hkdf",
  "mime",
  "prost",

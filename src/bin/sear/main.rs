@@ -1,4 +1,4 @@
-//! Create encrypted sear archives.
+//! Create, list, and read encrypted sear archives.
 
 #![forbid(unsafe_code)]
 

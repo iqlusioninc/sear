@@ -96,7 +96,13 @@ impl<W: io::Write> Builder<W> {
     }
 
     /// Finish writing the archive, adding the index and footer
-    pub fn finish(mut self) -> Result<(), Error> {
+    pub fn finish(self) -> Result<(), Error> {
+        self.finish_with_metadata_limit(usize::MAX)
+    }
+
+    /// Finish with a byte limit on the serialized metadata, matching
+    /// [`crate::Archive::with_metadata_limit`]. Discard the output on error.
+    pub fn finish_with_metadata_limit(mut self, limit: usize) -> Result<(), Error> {
         let mut index = Index { entries: vec![] };
 
         for entry in self.entries {
@@ -109,9 +115,11 @@ impl<W: io::Write> Builder<W> {
             created_at: Some(Tai64n::now()),
             username: "".to_owned(),
             host: "".to_owned(),
+        };
+        if prost::Message::encoded_len(&metadata) > limit {
+            return Err(ErrorKind::Builder.context("metadata exceeds configured limit"));
         }
-        .to_vec()?;
-
+        let metadata = metadata.to_vec()?;
         self.writer.write_all(&metadata)?;
 
         // Finish writing the encrypted part of the stream, obtaining the

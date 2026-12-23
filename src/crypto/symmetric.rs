@@ -38,6 +38,22 @@ impl Key {
         }
         .map_err(|_| ErrorKind::Crypto.into())
     }
+
+    /// Authenticate a complete chunk and remove its tag before returning plaintext.
+    pub(crate) fn decrypt_in_place(
+        &self,
+        nonce: &[u8; NONCE_SIZE],
+        associated_data: &[u8],
+        buffer: &mut impl Buffer,
+    ) -> Result<(), Error> {
+        match self {
+            Key::Aes256Gcm(key) => key.decrypt_in_place(nonce.into(), associated_data, buffer),
+            Key::ChaCha20Poly1305(key) => {
+                key.decrypt_in_place(nonce.into(), associated_data, buffer)
+            }
+        }
+        .map_err(|_| ErrorKind::Crypto.into())
+    }
 }
 
 impl Debug for Key {
