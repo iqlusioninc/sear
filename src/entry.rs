@@ -14,9 +14,7 @@ use crate::{
     error::{Error, ErrorKind},
     protos,
 };
-use anomaly::{fail, format_err};
 use std::{
-    convert::{TryFrom, TryInto},
     fs,
     path::{Path, PathBuf},
 };
@@ -49,15 +47,19 @@ impl Entry {
         let path = path.as_ref().to_owned();
 
         if path.to_str().is_none() {
-            fail!(
-                ErrorKind::Path,
-                "invalid UTF-8 in path: `{}`",
-                path.display()
+            return Err(
+                ErrorKind::Path.context(format!("invalid UTF-8 in path: `{}`", path.display()))
             );
         }
 
         let metadata = fs::symlink_metadata(&path)?;
-        let length = metadata.len();
+        // Symbolic links store their target in the index and occupy no
+        // plaintext bytes in the file stream.
+        let length = if metadata.is_symlink() {
+            0
+        } else {
+            metadata.len()
+        };
         let owner = Owner::from(&metadata);
         let kind = Kind::for_file(&path)?;
         let permissions = Permissions::for_file(&path)?;
@@ -92,7 +94,7 @@ impl Entry {
             if n == 1 {
                 return "1 byte".to_owned();
             } else {
-                return format!("{} bytes", n);
+                return format!("{n} bytes");
             }
         }
 
@@ -116,11 +118,7 @@ impl TryFrom<Entry> for protos::Entry {
 
     fn try_from(entry: Entry) -> Result<Self, Error> {
         let path_str = entry.path.to_str().ok_or_else(|| {
-            format_err!(
-                ErrorKind::Path,
-                "invalid UTF-8 in path: `{}`",
-                entry.path.display()
-            )
+            ErrorKind::Path.context(format!("invalid UTF-8 in path: `{}`", entry.path.display()))
         })?;
 
         Ok(Self {
@@ -167,7 +165,7 @@ impl Kind {
             Ok(Kind::File)
         } else {
             // TODO(tarcieri): handle directories
-            fail!(ErrorKind::Path, "directories unsupported")
+            Err(ErrorKind::Path.context("expected a regular file or a symbolic link"))
         }
     }
 }
@@ -180,11 +178,8 @@ impl TryFrom<Kind> for protos::entry::Kind {
             Kind::File => protos::entry::Kind::File(protos::entry::FileEntry {}),
             Kind::Link { symbolic, target } => {
                 let target_str = target.to_str().ok_or_else(|| {
-                    format_err!(
-                        ErrorKind::Path,
-                        "invalid UTF-8 in path: `{}`",
-                        target.display()
-                    )
+                    ErrorKind::Path
+                        .context(format!("invalid UTF-8 in path: `{}`", target.display()))
                 })?;
 
                 protos::entry::Kind::Link(protos::entry::LinkEntry {

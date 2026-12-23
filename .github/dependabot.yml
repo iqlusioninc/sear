@@ -1,8 +1,15 @@
 version: 2
 updates:
-- package-ecosystem: cargo
-  directory: "/"
-  schedule:
-    interval: daily
-    time: '13:00'
-  open-pull-requests-limit: 10
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    # Leave version upgrades to maintainers. Security updates stay enabled.
+    open-pull-requests-limit: 0
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]

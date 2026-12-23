@@ -4,9 +4,7 @@ use crate::{
     error::{Error, ErrorKind},
     protos,
 };
-use anomaly::ensure;
 use std::{
-    convert::TryFrom,
     fmt::{self, Display},
     path::Path,
     str::FromStr,
@@ -129,11 +127,9 @@ impl FromStr for PosixAcl {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        ensure!(
-            !s.is_empty(),
-            ErrorKind::Parse,
-            "POSIX ACLs cannot be empty"
-        );
+        if s.is_empty() {
+            return Err(ErrorKind::Parse.context("POSIX ACLs cannot be empty"));
+        }
 
         // TODO(tarcieri): validate POSIX ACLs are well-structured
         Ok(PosixAcl(s.to_owned()))
@@ -164,11 +160,9 @@ impl FromStr for SELinuxLabel {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        ensure!(
-            !s.is_empty(),
-            ErrorKind::Parse,
-            "SELinux labels cannot be empty"
-        );
+        if s.is_empty() {
+            return Err(ErrorKind::Parse.context("SELinux labels cannot be empty"));
+        }
 
         // TODO(tarcieri): validate SELinux file labels are well-structured
         Ok(SELinuxLabel(s.to_owned()))

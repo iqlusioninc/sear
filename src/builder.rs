@@ -10,8 +10,7 @@ use crate::{
     protos::{Footer, Header, Index, MessageExt, Metadata, Tai64n},
     uuid,
 };
-use anomaly::{ensure, fail};
-use std::{convert::TryInto, io};
+use std::io;
 
 /// File signature found at the beginning of sear archives which identifies
 /// the format.
@@ -53,15 +52,9 @@ impl<W: io::Write> Builder<W> {
         }
         .to_vec()?;
 
-        ensure!(
-            header.len() <= std::u16::MAX as usize,
-            ErrorKind::Overflow,
-            "oversized header: {}-bytes",
-            header.len()
-        );
-
-        // Write `u16` header length in little endian
-        writer.write_all(&(header.len() as u16).to_le_bytes())?;
+        let header_len = u16::try_from(header.len())
+            .map_err(|_| ErrorKind::Overflow.context("oversized header"))?;
+        writer.write_all(&header_len.to_le_bytes())?;
 
         // Write serialized `sear.header.Header` proto
         writer.write_all(&header)?;
@@ -89,12 +82,10 @@ impl<W: io::Write> Builder<W> {
             if entry.length == 0 {
                 entry.length = length;
             } else {
-                fail!(
-                    ErrorKind::Argument,
-                    "provided entry length ({}) does not match actual: {} bytes",
-                    entry.length,
-                    length
-                );
+                return Err(ErrorKind::Argument.context(format!(
+                    "provided entry length ({}) does not match actual: {length} bytes",
+                    entry.length
+                )));
             }
         }
 
@@ -106,7 +97,7 @@ impl<W: io::Write> Builder<W> {
     pub fn finish(mut self) -> Result<(), Error> {
         let mut index = Index { entries: vec![] };
 
-        for entry in self.entries.into_iter() {
+        for entry in self.entries {
             index.entries.push(entry.try_into()?);
         }
 
@@ -131,17 +122,10 @@ impl<W: io::Write> Builder<W> {
         }
         .to_vec()?;
 
+        let footer_len = u16::try_from(footer.len())
+            .map_err(|_| ErrorKind::Overflow.context("oversized footer"))?;
         writer.write_all(&footer)?;
-
-        ensure!(
-            footer.len() <= std::u16::MAX as usize,
-            ErrorKind::Overflow,
-            "oversized footer: {}-bytes",
-            footer.len()
-        );
-
-        // Write `u16` footer length in little endian
-        writer.write_all(&(footer.len() as u16).to_le_bytes())?;
+        writer.write_all(&footer_len.to_le_bytes())?;
         writer.flush()?;
         Ok(())
     }
@@ -157,5 +141,5 @@ fn compute_aad() -> Vec<u8> {
 ///
 /// This makes these identifiers easier to manually inspect in archives.
 fn pad_with_newlines(identifier: &str) -> String {
-    format!("\n{}\n", identifier)
+    format!("\n{identifier}\n")
 }

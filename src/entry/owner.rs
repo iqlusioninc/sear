@@ -4,7 +4,6 @@ use crate::{
     error::{Error, ErrorKind},
     protos,
 };
-use anomaly::{ensure, fail};
 use std::{
     fmt::{self, Display},
     fs::Metadata,
@@ -99,20 +98,15 @@ impl FromStr for Name {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        ensure!(!s.is_empty(), ErrorKind::Parse, "names cannot be empty");
+        if s.is_empty() {
+            return Err(ErrorKind::Parse.context("names cannot be empty"));
+        }
 
         for (i, c) in s.chars().enumerate() {
-            match c {
-                'a'..='z' => continue,
-                '0'..='9' | '-' => {
-                    if i != 0 {
-                        continue;
-                    }
-                }
-                _ => (),
+            if c.is_ascii_lowercase() || (i != 0 && (c.is_ascii_digit() || c == '-')) {
+                continue;
             }
-
-            fail!(ErrorKind::Parse, "invalid char `{}` in name: `{}`", c, s);
+            return Err(ErrorKind::Parse.context(format!("invalid char `{c}` in name: `{s}`")));
         }
 
         Ok(Name(s.to_owned()))

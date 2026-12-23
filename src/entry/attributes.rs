@@ -4,7 +4,7 @@ use crate::{
     error::{Error, ErrorKind},
     protos,
 };
-use anomaly::ensure;
+use file_format::FileFormat;
 use mime::Mime;
 use std::{
     fmt::{self, Display},
@@ -12,16 +12,16 @@ use std::{
     path::Path,
     str::FromStr,
 };
-use tai64::TAI64N;
+use tai64::Tai64N;
 
 /// File attributes
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attributes {
     /// Date when the file was created
-    pub created_at: Option<TAI64N>,
+    pub created_at: Option<Tai64N>,
 
     /// Date when the file was last modified
-    pub modified_at: Option<TAI64N>,
+    pub modified_at: Option<Tai64N>,
 
     /// Media type (a.k.a. MIME type)
     pub content_type: Mime,
@@ -36,14 +36,22 @@ impl Attributes {
         let metadata = fs::symlink_metadata(path)?;
 
         // Tolerate platforms where creation time/modification time are unavailable
-        let created_at = metadata.created().ok().map(Into::into);
-        let modified_at = metadata.modified().ok().map(Into::into);
+        let created_at = metadata
+            .created()
+            .ok()
+            .as_ref()
+            .map(Tai64N::from_system_time);
+        let modified_at = metadata
+            .modified()
+            .ok()
+            .as_ref()
+            .map(Tai64N::from_system_time);
 
         let content_type = if metadata.file_type().is_symlink() {
             "inode/symlink".parse()?
         } else {
             // TODO(tarcieri): support for disabling automatic MIME type detection
-            tree_magic::from_filepath(path.as_ref()).parse()?
+            FileFormat::from_file(path)?.media_type().parse()?
         };
 
         // TODO(tarcieri): xattr support
@@ -91,7 +99,9 @@ impl FromStr for XAttr {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
-        ensure!(!s.is_empty(), ErrorKind::Parse, "xattrs cannot be empty");
+        if s.is_empty() {
+            return Err(ErrorKind::Parse.context("xattrs cannot be empty"));
+        }
 
         // TODO(tarcieri): validate xattrs are well-structured
         Ok(XAttr(s.to_owned()))

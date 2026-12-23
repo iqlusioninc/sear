@@ -34,7 +34,7 @@ pub struct Encryptor {
 impl Encryptor {
     /// Create a new STREAM encryptor, initialized with a given key and nonce.
     ///
-    /// Panics if the key or nonce is the wrong size.
+    /// Use a different key for each archive, as [`crate::Builder`] does.
     pub fn new(key: symmetric::Key, mut nonce_prefix: [u8; NONCE_PREFIX_SIZE]) -> Self {
         // We store the "last block flag" in the last byte of the nonce prefix.
         // This clears the bit from the nonce prefix.

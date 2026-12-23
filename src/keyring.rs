@@ -4,7 +4,6 @@ use crate::{
     crypto::kdf,
     error::{Error, ErrorKind},
 };
-use anomaly::format_err;
 use std::{fs, io, path::Path};
 use zeroize::Zeroizing;
 
@@ -31,32 +30,25 @@ impl KeyRing {
 
         let key_uri = Zeroizing::new(fs::read_to_string(path).map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
-                format_err!(ErrorKind::FileNotFound, "{}", path.display()).into()
+                ErrorKind::FileNotFound.context(path.display().to_string())
             } else {
                 Error::from(e)
             }
         })?);
 
-        let symmetric_key = kdf::Key::parse_uri(key_uri.trim_end()).map_err(|e| {
-            format_err!(
-                ErrorKind::Parse,
-                "error loading key from {}: {}",
-                path.display(),
-                e
-            )
+        let symmetric_key = kdf::Key::parse_uri(&key_uri).map_err(|e| {
+            ErrorKind::Parse.context(format!("error loading key from {}: {e}", path.display()))
         })?;
 
         self.add_symmetric_key(symmetric_key);
         Ok(())
     }
 
-    /// Return the currently active encryption key if one is available
+    /// Return the encryption key only when the selection is unambiguous.
     pub fn symmetric_key(&self) -> Option<&kdf::Key> {
-        // TODO(tarcieri): support for more than one key in the keyring
-        match self.symmetric_keys.len() {
-            0 => None,
-            1 => self.symmetric_keys.get(0),
-            _ => panic!("only one symmetric key per keyring presently supported"),
+        match self.symmetric_keys.as_slice() {
+            [key] => Some(key),
+            _ => None,
         }
     }
 }

@@ -1,17 +1,31 @@
-//! sear: signed/encrypted archive command line utility
+//! Create encrypted sear archives.
 
 #![forbid(unsafe_code)]
-#![warn(missing_docs, rust_2018_idioms, unused_qualifications)]
 
-mod application;
 mod command;
-mod config;
-mod error;
-mod op;
-mod prelude;
 
-use application::APPLICATION;
+use clap::Parser;
+use command::SearCmd;
+use std::process::ExitCode;
 
-fn main() {
-    abscissa_core::boot(&APPLICATION);
+fn main() -> ExitCode {
+    let command = match SearCmd::try_parse() {
+        Ok(command) => command,
+        Err(error) => {
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+
+    match command.run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("sear: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

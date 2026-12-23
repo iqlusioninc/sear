@@ -1,43 +1,26 @@
 name: Security Audit
+
 on:
   pull_request:
-    paths: Cargo.lock
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/security_audit.yml]
   push:
-    branches: develop
-    paths: Cargo.lock
+    branches: [main]
+    paths: [Cargo.toml, Cargo.lock, .github/workflows/security_audit.yml]
   schedule:
     - cron: '0 0 * * *'
 
+permissions:
+  contents: read
+
 jobs:
-  # TODO: use actions-rs/audit-check
   security_audit:
     name: Security Audit
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout sources
-        uses: actions/checkout@v1
-
-      - name: Cache cargo registry
-        uses: actions/cache@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-cargo-registry-${{ hashFiles('Cargo.lock') }}
-
-      - name: Cache cargo index
-        uses: actions/cache@v1
+          persist-credentials: false
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-cargo-index-${{ hashFiles('Cargo.lock') }}
-
-      - name: Install stable toolchain
-        uses: actions-rs/toolchain@v1
-        with:
-          toolchain: stable
-          override: true
-
-      - name: Install cargo audit
-        run: cargo install cargo-audit
-
-      - name: Run cargo audit
-        run: cargo audit --deny warnings
-
+          tool: cargo-audit@0.23.0
+      - run: cargo audit --deny warnings

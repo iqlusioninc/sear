@@ -1,11 +1,7 @@
 //! `sear` library error types
 
-use anomaly::{BoxError, Context};
-use core::{
-    fmt::{self, Display},
-    ops::Deref,
-};
-use std::io;
+use core::fmt::{self, Display};
+use std::{error, io};
 use thiserror::Error;
 
 /// Kinds of errors
@@ -45,64 +41,73 @@ pub enum ErrorKind {
 }
 
 impl ErrorKind {
-    /// Create an error context from this error
-    pub fn context(self, source: impl Into<BoxError>) -> Context<ErrorKind> {
-        Context::new(self, Some(source.into()))
+    /// Attach the cause without erasing the category of the error.
+    pub fn context(self, source: impl Into<Box<dyn error::Error + Send + Sync>>) -> Error {
+        Error {
+            kind: self,
+            source: Some(source.into()),
+        }
     }
 }
 
-/// Anything that can go wrong when `sear`-ing
+/// An archive error and its optional underlying cause.
 #[derive(Debug)]
-pub struct Error(Box<Context<ErrorKind>>);
+pub struct Error {
+    kind: ErrorKind,
+    source: Option<Box<dyn error::Error + Send + Sync>>,
+}
 
-impl Deref for Error {
-    type Target = Context<ErrorKind>;
-
-    fn deref(&self) -> &Context<ErrorKind> {
-        &self.0
+impl Error {
+    /// Category of this error.
+    pub fn kind(&self) -> &ErrorKind {
+        &self.kind
     }
 }
 
 impl Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        self.kind.fmt(f)?;
+        if let Some(source) = &self.source {
+            write!(f, ": {source}")?;
+        }
+        Ok(())
     }
 }
 
 impl From<ErrorKind> for Error {
     fn from(kind: ErrorKind) -> Self {
-        Context::new(kind, None).into()
+        Self { kind, source: None }
     }
 }
 
-impl From<Context<ErrorKind>> for Error {
-    fn from(context: Context<ErrorKind>) -> Self {
-        Error(Box::new(context))
+impl error::Error for Error {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &dyn error::Error)
     }
 }
-
-impl std::error::Error for Error {}
 
 impl From<cryptouri::Error> for Error {
-    fn from(err: cryptouri::error::Error) -> Error {
-        ErrorKind::Parse.context(err).into()
+    fn from(err: cryptouri::Error) -> Error {
+        ErrorKind::Parse.context(err)
     }
 }
 
 impl From<io::Error> for Error {
     fn from(err: io::Error) -> Self {
-        ErrorKind::Io.context(err).into()
+        ErrorKind::Io.context(err)
     }
 }
 
 impl From<mime::FromStrError> for Error {
     fn from(err: mime::FromStrError) -> Self {
-        ErrorKind::Parse.context(err).into()
+        ErrorKind::Parse.context(err)
     }
 }
 
 impl From<prost::EncodeError> for Error {
     fn from(err: prost::EncodeError) -> Self {
-        ErrorKind::Builder.context(err).into()
+        ErrorKind::Builder.context(err)
     }
 }

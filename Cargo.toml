@@ -1,42 +1,44 @@
 [package]
-name        = "sear"
-description = "Signed/Encrypted ARchive: an encrypted archive format with tar-like CLI tool"
-version     = "0.0.0"
-license     = "Apache-2.0"
-authors     = ["Tony Arcieri <tony@iqlusion.io>"]
-categories  = ["command-line-interface", "cryptography", "parser-implementations"]
-keywords    = ["archive", "encryption", "security"]
-edition     = "2018"
+name = "sear"
+description = "Encrypted streaming archives with a tar-like command-line interface"
+version = "0.0.0"
+license = "Apache-2.0"
+authors = ["Tony Arcieri <tony@iqlusion.io>"]
+repository = "https://github.com/iqlusioninc/sear"
+categories = ["command-line-interface", "cryptography", "parser-implementations"]
+keywords = ["archive", "encryption", "security"]
+edition = "2024"
+rust-version = "1.88"
+
+[[bin]]
+name = "sear"
+required-features = ["cli"]
+
+[[test]]
+name = "acceptance"
+required-features = ["cli"]
 
 [dependencies]
-abscissa_core = { version = "0.5.2", optional = true }
-aead = "0.4"
-aes-gcm = "0.9"
-anomaly = "0.2"
-bytes = "1"
-chacha20poly1305 = "0.8"
-chrono = "0.4"
-cryptouri = "0.4"
-gumdrop = { version = "0.7", optional = true }
-getrandom = "0.2"
-hkdf = "0.11"
+aead = { version = "0.6", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["zeroize"] }
+clap = { version = "4.5", features = ["derive"], optional = true }
+cryptouri = "0.5"
+file-format = { version = "0.29", features = ["reader-txt"] }
+hkdf = "0.13"
 mime = "0.3"
-prost = "0.7"
-serde = { version = "1", features = ["serde_derive"], optional = true }
-sha2 = "0.9"
-tai64 = { version = "3", features = ["chrono"] }
-thiserror = "1"
-tree_magic = "0.2"
-uuid = { version = "0.8", default-features = false }
+prost = "0.14"
+sha2 = "0.11"
+tai64 = "4"
+tempfile = { version = "3", optional = true }
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
 [build-dependencies]
-prost-build = "0.7"
-
-[dev-dependencies]
-once_cell = "1"
-tempfile = "3"
+prost-build = "0.14"
+protox = "0.10"
 
 [features]
 default = ["cli"]
-cli = ["abscissa_core", "gumdrop", "serde"]
+cli = ["dep:clap", "dep:tempfile"]

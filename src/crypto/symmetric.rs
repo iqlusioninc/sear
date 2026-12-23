@@ -1,7 +1,7 @@
 //! Symmetric cryptography support
 
 use crate::error::{Error, ErrorKind};
-use aead::{generic_array::GenericArray, AeadInPlace, Buffer};
+use aead::{AeadInOut, Buffer};
 use aes_gcm::Aes256Gcm;
 use chacha20poly1305::ChaCha20Poly1305;
 use std::fmt::{self, Debug};
@@ -30,11 +30,11 @@ impl Key {
         associated_data: &[u8],
         buffer: &mut impl Buffer,
     ) -> Result<(), Error> {
-        let nonce = GenericArray::from(*nonce);
-
         match self {
-            Key::Aes256Gcm(key) => key.encrypt_in_place(&nonce, associated_data, buffer),
-            Key::ChaCha20Poly1305(key) => key.encrypt_in_place(&nonce, associated_data, buffer),
+            Key::Aes256Gcm(key) => key.encrypt_in_place(nonce.into(), associated_data, buffer),
+            Key::ChaCha20Poly1305(key) => {
+                key.encrypt_in_place(nonce.into(), associated_data, buffer)
+            }
         }
         .map_err(|_| ErrorKind::Crypto.into())
     }
@@ -43,8 +43,8 @@ impl Key {
 impl Debug for Key {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
         f.write_str(match self {
-            Key::Aes256Gcm(_) => "symmetric::Key::Aes256Gcm {{ .. }}",
-            Key::ChaCha20Poly1305(_) => "symmetric::Key::ChaCha20Poly1305 {{ .. }}",
+            Key::Aes256Gcm(_) => "symmetric::Key::Aes256Gcm { .. }",
+            Key::ChaCha20Poly1305(_) => "symmetric::Key::ChaCha20Poly1305 { .. }",
         })
     }
 }

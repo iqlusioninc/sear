@@ -1,93 +1,94 @@
-//! `sear`: CLI option parser
+//! Argument parsing and archive creation.
 
-use crate::{config::SearConfig, error::Error, op::Op, prelude::*};
-use abscissa_core::{command::Usage, Command, Configurable, Options, Runnable};
-use std::{convert::TryFrom, path::PathBuf, process::exit};
+use clap::Parser;
+use sear::{Builder, Entry, KeyRing, entry::Kind};
+use std::{
+    env,
+    error::Error,
+    fs::File,
+    io,
+    path::{self, PathBuf},
+};
+use tempfile::NamedTempFile;
 
-/// sear command line option parser
-#[derive(Command, Debug, Options)]
+/// Create an encrypted archive from the listed files.
+#[derive(Parser)]
 pub struct SearCmd {
-    /// Input/output archive file
-    #[options(short = "f")]
-    pub archive: Option<String>,
-
-    /// Change to the given directory before archiving
-    #[options(short = "C")]
-    pub chdir: Option<String>,
-
     /// Create a new .sear archive
-    #[options(short = "c")]
-    pub create: bool,
+    #[arg(short = 'c', long, required = true)]
+    create: bool,
 
-    /// Extract a .sear archive
-    #[options(short = "x")]
-    pub extract: bool,
+    /// Write the archive to this path
+    #[arg(short = 'f', long, value_name = "ARCHIVE")]
+    archive: PathBuf,
 
-    /// Path to encryption key
-    #[options(short = "K", long = "encryption-key")]
-    pub encryption_key: Option<String>,
+    /// Read the encryption key from this CryptoURI file
+    #[arg(short = 'K', long, value_name = "KEY")]
+    encryption_key: PathBuf,
 
-    /// Path to signing key
-    #[options(short = "S", long = "signing-key")]
-    pub signing_key: Option<String>,
+    /// Change directory before looking up input files
+    #[arg(short = 'C', long, value_name = "DIR")]
+    chdir: Option<PathBuf>,
 
-    /// Path to verify key
-    #[options(short = "V", long = "verify-key")]
-    pub verify_key: Option<String>,
+    /// Print the name and size of each entry
+    #[arg(short = 'v', long)]
+    verbose: bool,
 
-    /// Preserve absolute pathnames
-    #[options(short = "P")]
-    pub preserve_pathnames: bool,
-
-    /// Preserve file permissions
-    #[options(short = "p")]
-    pub preserve_permissions: bool,
-
-    /// Verbose mode
-    #[options(short = "v")]
-    pub verbose: bool,
-
-    /// Files to include in the archive
-    #[options(free)]
-    pub files: Vec<String>,
+    /// Paths to include in the archive
+    files: Vec<PathBuf>,
 }
 
-impl Default for SearCmd {
-    fn default() -> Self {
-        Self {
-            archive: None,
-            chdir: None,
-            create: false,
-            extract: false,
-            encryption_key: None,
-            signing_key: None,
-            verify_key: None,
-            preserve_pathnames: false,
-            preserve_permissions: false,
-            verbose: false,
-            files: vec![],
+impl SearCmd {
+    pub fn run(self) -> Result<(), Box<dyn Error>> {
+        // Resolve -K and -f in the caller's directory. Only the input paths
+        // are relative to -C, and the index records the names as supplied.
+        let mut keyring = KeyRing::new();
+        keyring.load_symmetric_key(&self.encryption_key)?;
+        let key = keyring
+            .symmetric_key()
+            .ok_or("expected one encryption key")?;
+        let archive = path::absolute(self.archive)?;
+        let parent = archive.parent().ok_or("expected an archive filename")?;
+        let destination = if archive.try_exists()? {
+            let resolved = archive.canonicalize()?;
+            if resolved == self.encryption_key.canonicalize()? {
+                return Err("archive and encryption key must be different files".into());
+            }
+            Some(resolved)
+        } else {
+            None
+        };
+
+        // Write beside the destination so a failed read or encryption leaves
+        // the previous archive intact. Replace it only after writing the footer.
+        let mut output = NamedTempFile::new_in(parent)?;
+        if let Some(dir) = self.chdir {
+            env::set_current_dir(dir)?;
         }
-    }
-}
 
-impl Configurable<SearConfig> for SearCmd {
-    fn config_path(&self) -> Option<PathBuf> {
-        // TODO(tarcieri): configuration support
-        None
-    }
-}
+        let mut builder = Builder::new(output.as_file_mut(), key, Default::default())?;
+        for path in self.files {
+            let entry =
+                Entry::for_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            if let Some(destination) = &destination
+                && (path::absolute(&path)? == archive
+                    || (matches!(entry.kind, Kind::File) && path.canonicalize()? == *destination))
+            {
+                return Err("archive cannot also be an input file".into());
+            }
 
-impl Runnable for SearCmd {
-    fn run(&self) {
-        Op::try_from(self).unwrap_or_else(print_error_message).run();
-    }
-}
+            if self.verbose {
+                eprintln!("Adding {} ({})", path.display(), entry.length_formatted());
+            }
+            if matches!(entry.kind, Kind::Link { .. }) {
+                builder.append(entry, io::empty())?;
+            } else {
+                builder.append(entry, File::open(path)?)?;
+            }
+        }
 
-/// Print an error message
-fn print_error_message(err: Error) -> Op {
-    status_err!("{}", err);
-    Usage::for_command::<SearCmd>()
-        .print_subcommand(&[])
-        .unwrap();
-    exit(1);
+        builder.finish()?;
+        output.persist(archive)?;
+        Ok(())
+    }
 }

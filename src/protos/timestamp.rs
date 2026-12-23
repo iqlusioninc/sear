@@ -1,6 +1,5 @@
 //! TAI64N timestamps
 
-use chrono::{DateTime, Utc};
 use std::time::SystemTime;
 
 include!(concat!(env!("OUT_DIR"), "/sear.timestamp.rs"));
@@ -12,20 +11,14 @@ impl Tai64n {
     }
 }
 
-impl From<DateTime<Utc>> for Tai64n {
-    fn from(time: DateTime<Utc>) -> Self {
-        tai64::TAI64N::from(time).into()
-    }
-}
-
 impl From<SystemTime> for Tai64n {
     fn from(time: SystemTime) -> Self {
-        tai64::TAI64N::from(time).into()
+        tai64::Tai64N::from_system_time(&time).into()
     }
 }
 
-impl From<tai64::TAI64N> for Tai64n {
-    fn from(t: tai64::TAI64N) -> Self {
+impl From<tai64::Tai64N> for Tai64n {
+    fn from(t: tai64::Tai64N) -> Self {
         Self {
             value: t.to_bytes().to_vec(),
         }

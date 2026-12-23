@@ -1,4 +1,4 @@
-# <img src="https://raw.githubusercontent.com/iqlusioninc/sear/develop/img/sear-logo.png" width="450" height="150">
+# <img src="https://raw.githubusercontent.com/iqlusioninc/sear/main/img/sear-logo.svg" width="450" height="150" alt="sear">
 
 [![Crate][crate-img]][crate-link]
 [![Docs][docs-img]][docs-link]
@@ -6,130 +6,75 @@
 ![MSRV][msrv-image]
 [![Safety Dance][safety-image]][safety-link]
 [![Build Status][build-image]][build-link]
-[![Gitter Chat][gitter-image]][gitter-link]
 
-An always-encrypted *tar*-like file archive format with support for Ed25519
-digital signatures.
+`sear` is an experimental Rust library and command-line tool for writing
+encrypted archives. It streams file contents into encrypted chunks and
+keeps a file index in the encrypted tail of the archive.
 
-## What is sear?
+**The current implementation only creates archives.** Extraction, signatures,
+and HTTP range reads are still design goals. The `sear:0` format is unstable.
+Keep the originals.
 
-`sear` is a command-line tool and Rust library for producing tar-like
-archives containing multiple files and potentially preserving attributes
-including file ownership, modes/permissions, access control lists,
-SELinux security contexts, and extended attributes (a.k.a. xattrs).
+## Try it
 
-Additionally, `sear` integrates functionality traditionally provided by
-a separate additional encryption tool such as *gpg*. However, where *gpg*
-attempts to be a one-size-fits-all encryption which includes a large number
-of complicated features (web-of-trust security model, messaging/encrypted email
-support), `sear` is laser-focused on encrypting and authenticating (via
-digital signatures) archives of files.
+Build from this checkout with [Rust 1.88 or newer][Install Rust]. The build
+compiles the [Protocol Buffers] schemas in Rust and needs no external `protoc`.
 
-## Installation
+The following command archives three test files with a **public test key**.
+Use that key only for the example.
 
-NOTE: `sear` is presently vaporware, so this won't do a whole lot yet.
-
-1. [Install Rust] (1.39+)
-2. Run `cargo install sear`
-
-## File Format
-
-*NOTE: This description is presently expert-oriented. We'll have a simpler
-description up later!*
-
-`sear` archives have the following high-level structure:
-
-```
-| file 1 | file 2 | file 3 | ... | file N | footer |
+```sh
+cargo run --locked -- -K tests/fixtures/keys/encryption.key \
+    -C tests/fixtures/files -cvf sample.sear bar.txt baz.txt foo.txt
 ```
 
-...where each of the files consist of segmented AEAD-encrypted ciphertexts of
-the original file. No additional framing is added to files, although each
-segment of a file includes an individual authentication tag (i.e. MAC).
+The CLI resolves the key (`-K`) and output (`-f`) before changing the input
+directory (`-C`). With `-v`, it prints each entry's name and size to stderr.
+It replaces the destination only after writing the complete archive.
 
-### Encryption
+Run `cargo test --locked --all-features` to exercise the CLI and library.
+Use `cargo test --locked --no-default-features` for just the library.
 
-When constructing the archive, all plaintexts are first concatenated, and then
-encrypted as a single message stream, under a single key/nonce. This means
-individual segments may span multiple files - a separate stream per file
-is NOT used. This provides the most space efficient means of storing files,
-and can gracefully handle many small files without adding an undue number
-of authentication tags.
+## Encryption keys
 
-Segmented AEAD encryption allows for streaming encryption/decryption of
-individual files and archives, and also seekability within the archive.
-To facilitate such encryption securely, a construction from the new
-[Google Tink] cryptography is leveraged, which combines the following:
+The key file holds one [CryptoURI] containing 32 bytes of HKDF-SHA-256
+input key material. The prefix selects the cipher for the entire archive.
 
-- [HKDF] key derivation
-- [AES-GCM] encryption
-- [STREAM] segmented AEAD construction
+| Prefix | Cipher |
+| --- | --- |
+| `crypto:sec:key:hkdfsha256+aes256gcm:` | AES-256-GCM |
+| `crypto:sec:key:hkdfsha256+chacha20poly1305:` | ChaCha20-Poly1305 |
 
-The STREAM construction has a rigorous and provable security definition:
-it provides a Nonce-based Online Authenticated Encryption (nOAE) scheme
-and defends against reordering and truncation attacks which are often
-possible with naive streaming encryption schemes. However, it also provides
-seekability, allowing individual files within the archive to be decrypted,
-in addition to seeking within those files.
+CryptoURI 0.5 uses Bech32m. Keys encoded by CryptoURI 0.4 need to be
+re-encoded with the same key bytes and algorithm. The checksum is part of
+the encoding. Keep the key file private and out of the archive.
 
-### Metadata
+## File format
 
-File metadata is buffered during archive creation, and serialized at the
-end of the file as a footer using [Protocol Buffers].
+1. The writer emits `sear:0`, a little-endian 16-bit header length, and a
+   plaintext [header](protos/header.proto) containing the archive UUID and
+   plaintext chunk size.
+2. It concatenates file contents in argument order and appends the encoded
+   [metadata](protos/metadata.proto). The metadata includes the creation
+   time and an ordered [index of entries](protos/entry.proto). Symbolic
+   links record their targets in the index and contribute no file bytes.
+3. The writer encrypts this stream in chunks. Each full chunk holds 128 KiB
+   of plaintext by default, followed by a 16-byte authentication tag. A
+   single chunk can contain parts of several files.
+4. A plaintext [footer](protos/footer.proto) records the length of the
+   encrypted metadata's plaintext. A little-endian 16-bit footer length
+   ends the archive.
 
-The footer itself is split into an encrypted portion at the beginning followed
-by a minimal plaintext portion at the very end of the file. It contains the
-following attributes - ones with ℰ next to them are in the encrypted portion
-of the footer:
+The writer uses the UUID string as the [HKDF] salt and `sear:0` as the
+HKDF info to derive a per-archive key. Each chunk has its own nonce
+containing its position and a final-chunk bit. The associated data is
+`sear:0`. The header and footer are outside the encrypted stream, and
+the fingerprint and signature fields are currently empty.
 
-- **UUID:** random identifier for this file, and also the nonce for encryption.
-- **Chunk size:** granularity at which streaming encryption/decryption occurs.
-  Files are split apart into fixed-sized chunks prior to encryption.
-- **Encryption key fingerprint:** (optional) fingerprint of the encryption key
-  as a [CryptoURI].
-- **Signing key fingerprint:** (optional) fingerprint of the signing key as a
-  [CryptoURI].
-- **Signature:** (optional) a signature over the contents of the file. See
-  below for more information on how this is computed.
-- **Creator:** (optional, ℰ) username and hostname where archive was created
-- **Date:** (ℰ) timestamp for when the archive was created
-- **File attributes:** (ℰ) each entry in the file can have the following
-  attributes:
-  - **Path:** location of the file
-  - **Length:** length of the file in bytes. Offsets within the ciphertext
-    are computed as a running total of these values (and offset by the AEAD
-    tags on each file segment).
-  - **Owner:** username and groupname who own the file (TODO: UID/GID?)
-  - **Permissions:** access control attributes consisting of the following:
-    - **UNIX mode:** the `chmod`-style mode of the file with user, group, and
-      world permission attributes
-    - **POSIX ACLs:** expressive ACLs on file ownership
-    - **SELinux Labels:** SELinux policy-related metadata
-    - **xattr:** extended attributes
-
-### Signatures
-
-Signatures are optional, and computed over a [Merkle tree] of the ciphertexts
-of the message segments (note that each message segment is further
-authenticated by an AEAD tag). This allows for the signature to authenticate
-any individual segment within the archive without the entire file being
-present on disk.
-
-Signature keys are generated and stored as [CryptoURI]s. The only signature
-algorithm presently supported by this tool is Ed25519. One of the goals for
-the tool is to allow signatures to be computed by a [YubiHSM2], allowing the
-signature to be hardware-backed.
-
-### Encryption Keys
-
-`sear` supports the following keys, which are all serialized in [CryptoURI]
-format:
-
-- **Symmetric:** raw input key material for Tink HKDF-AES-GCM-STREAM
-- **Asymmetric** derive IKM from static public key + ephemeral scalar using
-  a Noise `NK`-like key exchange pattern
-- **Password:** generate and store a random salt, and use it together with
-  the password as input to Argon2i to derive a password.
+A future reader could locate the footer from the last two bytes, fetch
+the chunks containing the index, and use the cumulative file lengths to
+find the chunks spanning a requested file. Access to the key covers all
+files in the archive.
 
 ## Code of Conduct
 
@@ -166,25 +111,18 @@ without any additional terms or conditions.
 [docs-img]: https://docs.rs/sear/badge.svg
 [docs-link]: https://docs.rs/sear/
 [license-image]: https://img.shields.io/badge/license-Apache2.0-blue.svg
-[license-link]: https://github.com/iqlusioninc/sear/blob/develop/LICENSE
-[msrv-image]: https://img.shields.io/badge/rustc-1.39+-blue.svg
+[license-link]: https://github.com/iqlusioninc/sear/blob/main/LICENSE
+[msrv-image]: https://img.shields.io/badge/rustc-1.88+-blue.svg
 [safety-image]: https://img.shields.io/badge/unsafe-forbidden-success.svg
 [safety-link]: https://github.com/rust-secure-code/safety-dance/
-[build-image]: https://github.com/iqlusioninc/sear/workflows/Rust/badge.svg?branch=develop&event=push
-[build-link]: https://github.com/iqlusioninc/sear/actions
-[gitter-image]: https://badges.gitter.im/iqlusioninc/sear.svg
-[gitter-link]: https://gitter.im/iqlusioninc/community
+[build-image]: https://github.com/iqlusioninc/sear/actions/workflows/rust.yml/badge.svg?branch=main&event=push
+[build-link]: https://github.com/iqlusioninc/sear/actions/workflows/rust.yml
 
 [//]: # (general links)
 
 [Install Rust]: https://www.rust-lang.org/en-US/install.html
-[Google Tink]: https://github.com/google/tink
-[HKDF]: https://en.wikipedia.org/wiki/HKDF
-[AES-GCM]: https://en.wikipedia.org/wiki/Galois/Counter_Mode
-[STREAM]: https://web.cs.ucdavis.edu/~rogaway/papers/oae.pdf
+[HKDF]: https://www.rfc-editor.org/rfc/rfc5869.html
 [Protocol Buffers]: https://developers.google.com/protocol-buffers/
-[CryptoURI]: https://github.com/cryptouri/cryptouri.rs/blob/develop/README.md
-[Merkle tree]: https://en.wikipedia.org/wiki/Merkle_tree
-[YubiHSM2]: https://developers.yubico.com/YubiHSM2/
+[CryptoURI]: https://github.com/cryptouri/cryptouri-spec/blob/main/cryptouri.md
 [cc]: https://contributor-covenant.org
-[CODE_OF_CONDUCT.md]: https://github.com/iqlusioninc/sear/blob/develop/CODE_OF_CONDUCT.md
+[CODE_OF_CONDUCT.md]: https://github.com/iqlusioninc/sear/blob/main/CODE_OF_CONDUCT.md

@@ -1,15 +1,27 @@
-//! ![sear](https://raw.githubusercontent.com/iqlusioninc/sear/develop/img/sear-logo.png)
+//! ![sear](https://raw.githubusercontent.com/iqlusioninc/sear/main/img/sear-logo.svg)
 //!
-//! This module contains the library components of `sear`.
+//! Create encrypted archives with [`Builder`]. File data is streamed into
+//! authenticated chunks. Calling [`Builder::finish`] appends the encrypted
+//! index and writes the footer. The format is experimental and the crate
+//! does not yet provide a reader or archive signatures.
 //!
-//! The command-line utility functionality is contained within the
-//! `src/bin/sear` subdirectory.
+//! ```no_run
+//! use sear::{Builder, Entry, KeyRing};
+//! use std::fs::File;
+//!
+//! let mut keys = KeyRing::new();
+//! keys.load_symmetric_key("encryption.key")?;
+//! let key = keys.symmetric_key().expect("one key loaded");
+//! let mut archive = Builder::new(File::create_new("example.sear")?, key, Default::default())?;
+//! archive.append(Entry::for_file("example.txt")?, File::open("example.txt")?)?;
+//! archive.finish()?;
+//! # Ok::<(), sear::Error>(())
+//! ```
 
 #![doc(html_root_url = "https://docs.rs/sear/0.0.0")]
 #![forbid(unsafe_code)]
-#![warn(missing_docs, rust_2018_idioms, unused_qualifications)]
+#![warn(missing_docs, rust_2024_compatibility, unused_qualifications)]
 
-#[macro_use]
 pub mod error;
 
 pub mod builder;

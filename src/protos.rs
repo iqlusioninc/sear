@@ -22,9 +22,7 @@ use prost::Message;
 /// Extension to `prost::Message` to simplify encoding to a `Vec<u8>`
 pub trait MessageExt: Message + Sized {
     fn to_vec(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::with_capacity(self.encoded_len());
-        self.encode(&mut bytes)?;
-        Ok(bytes)
+        Ok(self.encode_to_vec())
     }
 }
 
