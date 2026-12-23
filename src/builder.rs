@@ -75,6 +75,8 @@ impl<W: io::Write> Builder<W> {
 
     /// Append an entry to the archive
     pub fn append(&mut self, mut entry: Entry, reader: impl io::Read) -> Result<(), Error> {
+        // Reject invalid names before advancing the encrypted stream.
+        Entry::validate_path(&entry.path)?;
         let length = self.writer.encrypt_reader(reader)? as u64;
 
         // Attempt to automatically set the length (protobufs defaults to 0 for missing fields)

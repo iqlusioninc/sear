@@ -122,3 +122,84 @@ fn invalid_key_is_not_echoed() {
     assert!(!stderr.contains(KEY.trim_end()));
     assert!(!path.join("out.sear").exists());
 }
+
+#[test]
+fn names_are_relative_to_the_input_directory() {
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    fs::write(path.join("key"), KEY).unwrap();
+    fs::create_dir_all(path.join("root/sub")).unwrap();
+    fs::write(path.join("root/sub/data"), b"contents").unwrap();
+    fs::write(path.join("sibling"), b"outside").unwrap();
+    fs::write(path.join("out"), b"original").unwrap();
+
+    let absolute = path.join("sibling");
+    for name in [
+        "../sibling",
+        "sub/../sub/data",
+        "sub//data",
+        absolute.to_str().unwrap(),
+    ] {
+        let output = sear(path)
+            .args(["-K", "key", "-C", "root", "-cf", "out", name])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name:?}");
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"original");
+    }
+    let duplicate = sear(path)
+        .args([
+            "-K", "key", "-C", "root", "-cf", "out", "sub/data", "sub/data",
+        ])
+        .output()
+        .unwrap();
+    assert!(!duplicate.status.success());
+    assert_eq!(fs::read(path.join("out")).unwrap(), b"original");
+    let output = sear(path)
+        .args(["-K", "key", "-C", "root", "-cf", "out", "sub/data"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(fs::read(path.join("out")).unwrap().starts_with(b"sear:0"));
+}
+
+#[cfg(unix)]
+#[test]
+fn no_link_ancestors_or_reserved_file_aliases() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let path = dir.path();
+    fs::create_dir_all(path.join("root/sub")).unwrap();
+    fs::write(path.join("root/sub/data"), b"contents").unwrap();
+    fs::write(path.join("key"), KEY).unwrap();
+    fs::write(path.join("out"), b"previous").unwrap();
+    fs::write(path.join("sibling"), b"outside").unwrap();
+    symlink("sub", path.join("root/inside")).unwrap();
+    symlink("..", path.join("root/outside")).unwrap();
+    fs::hard_link(path.join("key"), path.join("root/key-alias")).unwrap();
+    fs::hard_link(path.join("out"), path.join("root/out-alias")).unwrap();
+
+    for name in ["inside/data", "outside/sibling", "key-alias", "out-alias"] {
+        let output = sear(path)
+            .args(["-K", "key", "-C", "root", "-cf", "out", name])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{name:?}");
+        assert_eq!(fs::read(path.join("out")).unwrap(), b"previous");
+    }
+    let output = sear(path)
+        .args(["-K", "key", "-cf", "root/key-alias"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(
+        fs::read_to_string(path.join("root/key-alias")).unwrap(),
+        KEY
+    );
+    assert_eq!(fs::read_to_string(path.join("key")).unwrap(), KEY);
+}
